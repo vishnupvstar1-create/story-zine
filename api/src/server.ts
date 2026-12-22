@@ -28,6 +28,7 @@ const StorySchema = new Schema(
     zineTitle: { type: String, required: true },
     heroName: { type: String, required: true },
     genre: { type: String, required: true },
+    language: { type: String, default: "en" },
     artStyle: { type: String, required: true },
     characterBible: { type: String, required: true },
     status: {
@@ -42,11 +43,35 @@ const StorySchema = new Schema(
   },
   { timestamps: true }
 );
-
+StorySchema.index({ createdAt: -1 });
 const Story = mongoose.models.Story || mongoose.model("Story", StorySchema);
 
 const app = express();
-app.use(cors({ origin: process.env.FRONTEND_URL || "http://localhost:3000" }));
+
+const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:3000")
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      // Allow direct browser loads, curl, and server-to-server calls
+      if (!origin) return callback(null, true);
+
+      const normalized = origin.replace(/\/+$/, "");
+      if (allowedOrigins.includes(normalized)) {
+        return callback(null, true);
+      }
+
+      console.warn(`CORS blocked origin: ${normalized}`);
+      return callback(null, false);
+    },
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
+
 app.use(express.json({ limit: "1mb" }));
 
 async function runRemainingPanels(storyId: string) {
@@ -60,31 +85,35 @@ async function runRemainingPanels(storyId: string) {
     for (let i = 0; i < pending.length; i += BATCH_SIZE) {
       const batch = pending.slice(i, i + BATCH_SIZE);
       const results = await Promise.allSettled(
-        batch.map(async (node: {
-          id: string;
-          title: string;
-          imagePrompt: string;
-        }) => {
-          const url = await generatePanelImage({
-            nodeId: node.id,
-            title: node.title,
-            artStyle: doc.artStyle,
-            characterBible: doc.characterBible,
-            imagePrompt: node.imagePrompt,
-          });
-          return { id: node.id, url };
-        })
+        batch.map(
+          async (node: {
+            id: string;
+            title: string;
+            imagePrompt: string;
+          }) => {
+            const url = await generatePanelImage({
+              nodeId: node.id,
+              title: node.title,
+              artStyle: doc.artStyle,
+              characterBible: doc.characterBible,
+              imagePrompt: node.imagePrompt,
+            });
+            return { id: node.id, url };
+          }
+        )
       );
 
       for (const r of results) {
         if (r.status === "fulfilled") {
-          const target = doc.nodes.find((n: { id: string }) => n.id === r.value.id);
+          const target = doc.nodes.find(
+            (n: { id: string }) => n.id === r.value.id
+          );
           if (target) target.imageUrl = r.value.url;
         }
       }
 
-      doc.nodesCompleted = doc.nodes.filter(
-        (n: { imageUrl?: string }) => Boolean(n.imageUrl)
+      doc.nodesCompleted = doc.nodes.filter((n: { imageUrl?: string }) =>
+        Boolean(n.imageUrl)
       ).length;
       doc.markModified("nodes");
       await doc.save();
@@ -116,16 +145,20 @@ app.post("/api/stories/preview", async (req, res) => {
       imagePrompt: firstNode.imagePrompt,
     });
 
-    const slug = `${input.heroName
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/(^-|-$)/g, "") || "hero"}-${crypto.randomBytes(3).toString("hex")}`;
+    const safeHeroSlug =
+      input.heroName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/(^-|-$)/g, "")
+        .slice(0, 24) || "hero";
+    const slug = `${safeHeroSlug}-${crypto.randomBytes(3).toString("hex")}`;
 
     const doc = await Story.create({
       slug,
       zineTitle: graph.zineTitle,
       heroName: input.heroName,
       genre: input.genre,
+      language: input.language || "en",
       artStyle: input.artStyle,
       characterBible: graph.characterBible,
       status: "preview",
@@ -144,30 +177,6 @@ app.post("/api/stories/preview", async (req, res) => {
   }
 });
 
-const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:3000")
-  .split(",")
-  .map((origin) => origin.trim().replace(/\/+$/, ""))
-  .filter(Boolean);
-
-app.use(
-  cors({
-    origin(origin, callback) {
-      // Allow direct browser loads, curl, and server-to-server calls
-      if (!origin) return callback(null, true);
-
-      const normalized = origin.replace(/\/+$/, "");
-      if (allowedOrigins.includes(normalized)) {
-        return callback(null, true);
-      }
-
-      console.warn(`CORS blocked origin: ${normalized}`);
-      return callback(null, false);
-    },
-    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
-  })
-);
-
 app.get("/api/stories", async (req, res) => {
   try {
     const rawLimit = Number(req.query.limit);
@@ -176,67 +185,75 @@ app.get("/api/stories", async (req, res) => {
         ? Math.min(50, Math.round(rawLimit))
         : 24;
 
-    const rows = await Story.aggregate([
-      { $sort: { createdAt: -1 } },
-      { $limit: limit },
-      {
-        $project: {
-          slug: 1,
-          zineTitle: 1,
-          heroName: 1,
-          genre: 1,
-          status: 1,
-          unlocked: 1,
-          nodesCompleted: 1,
-          totalNodes: 1,
-          createdAt: 1,
-          coverImage: {
-            $let: {
-              vars: {
-                firstPanel: {
-                  $first: {
-                    $filter: {
-                      input: "$nodes",
-                      as: "n",
-                      cond: { $eq: ["$$n.id", "1"] },
-                    },
-                  },
-                },
-              },
-              in: "$$firstPanel.imageUrl",
-            },
-          },
-        },
-      },
-    ]);
+    // Step 1: Sort only tiny _id + createdAt fields so base64 images
+    // stay out of MongoDB's 32 MB in-memory sort buffer.
+    const latestIds = await Story.find({}, { _id: 1, createdAt: 1 })
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .lean();
 
-    const items = rows.map(
-      (r: {
-        _id: unknown;
-        slug: string;
-        zineTitle: string;
-        heroName: string;
-        genre: string;
-        status: string;
-        unlocked: boolean;
-        nodesCompleted: number;
-        totalNodes: number;
-        createdAt?: Date;
-        coverImage?: string;
-      }) => ({
+    if (latestIds.length === 0) {
+      return res.json({ items: [] });
+    }
+
+    const ids = latestIds.map((doc: { _id: unknown }) => doc._id);
+    const orderMap = new Map<string, number>(
+      ids.map((id: unknown, idx: number) => [String(id), idx])
+    );
+
+    // Step 2: Fetch metadata + only Panel 1 instead of all 9 panels
+    const rows = await Story.find(
+      { _id: { $in: ids } },
+      {
+        slug: 1,
+        zineTitle: 1,
+        heroName: 1,
+        genre: 1,
+        language: 1,
+        status: 1,
+        unlocked: 1,
+        nodesCompleted: 1,
+        totalNodes: 1,
+        createdAt: 1,
+        nodes: { $elemMatch: { id: "1" } },
+      }
+    ).lean();
+
+    type StoryRow = {
+      _id: unknown;
+      slug: string;
+      zineTitle: string;
+      heroName: string;
+      genre: string;
+      language?: string;
+      status: string;
+      unlocked: boolean;
+      nodesCompleted: number;
+      totalNodes: number;
+      createdAt?: Date;
+      nodes?: { imageUrl?: string | null }[];
+    };
+
+    const items = (rows as unknown as StoryRow[])
+      .sort(
+        (a, b) =>
+          (orderMap.get(String(a._id)) ?? 0) -
+          (orderMap.get(String(b._id)) ?? 0)
+      )
+      .map((r) => ({
         id: String(r._id),
         slug: r.slug,
         zineTitle: r.zineTitle,
         heroName: r.heroName,
         genre: r.genre,
+        language: r.language || "en",
         status: r.status,
         unlocked: r.unlocked,
         nodesCompleted: r.nodesCompleted,
         totalNodes: r.totalNodes,
         createdAt: r.createdAt ?? null,
-        coverImage: r.coverImage ?? null,
-      })
-    );
+        coverImage: r.nodes?.[0]?.imageUrl ?? null,
+      }));
 
     return res.json({ items });
   } catch (err) {
@@ -250,7 +267,7 @@ app.get("/api/stories/:slug", async (req, res) => {
     const doc = await Story.findOne({ slug: req.params.slug }).lean();
     if (!doc) return res.status(404).json({ error: "Zine not found" });
 
-type RawStoryNode = {
+    type RawStoryNode = {
       id: string;
       title: string;
       caption: string;
@@ -276,6 +293,7 @@ type RawStoryNode = {
       zineTitle: doc.zineTitle,
       heroName: doc.heroName,
       genre: doc.genre,
+      language: doc.language || "en",
       status: doc.status,
       unlocked: doc.unlocked,
       nodesCompleted: doc.nodesCompleted,
@@ -324,8 +342,8 @@ mongoose
   .connect(process.env.MONGODB_URI!)
   .then(() => {
     app.listen(PORT, "0.0.0.0", () => {
-  console.log(`API running on http://0.0.0.0:${PORT}`);
-});
+      console.log(`API running on http://0.0.0.0:${PORT}`);
+    });
   })
   .catch((err) => {
     console.error("MongoDB connection failed:", err);

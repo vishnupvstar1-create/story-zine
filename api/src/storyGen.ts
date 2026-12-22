@@ -4,11 +4,17 @@ import { fal } from "@fal-ai/client";
 import {
   CreateStoryInput,
   StoryGraph,
+  StoryLanguage,
   validateStoryGraph,
 } from "./schema.js";
 
 const SYSTEM_PROMPT = `You are a punchy, hilarious indie comic writer.
 Create a 9-panel choose-your-own-ending story zine as STRICT JSON ONLY (no markdown fences).
+
+LANGUAGE RULES:
+- Write ONLY zineTitle, title, caption, dialogue, choices[].label, and endingTag in the requested Story language.
+- Keep ALL JSON keys, node IDs, nextNodeId values, characterBible, and imagePrompt strictly in English (translate user details to English for characterBible and imagePrompt if needed).
+- When writing in an Indian language, use natural, everyday spoken phrasing and humor—avoid stiff textbook or literal machine-translation style.
 
 EXACT GRAPH STRUCTURE (must obey every single link):
 - "1" (Setup hook): isEnding=false, exactly 2 choices -> "2a" and "2b"
@@ -47,18 +53,35 @@ function getGroq(): Groq {
   return new Groq({ apiKey: process.env.GROQ_API_KEY });
 }
 
+const LANGUAGE_NAMES: Record<StoryLanguage, string> = {
+  en: "English",
+  ml: "Malayalam (in Malayalam script)",
+  ta: "Tamil (in Tamil script)",
+  kn: "Kannada (in Kannada script)",
+  hi: "Hindi (in Devanagari script)",
+  te: "Telugu (in Telugu script)",
+  bn: "Bengali (in Bengali script)",
+  mr: "Marathi (in Devanagari script)",
+};
+
 export async function generateStoryScript(
   input: CreateStoryInput
 ): Promise<StoryGraph> {
   const groq = getGroq();
   const model = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
+  const langCode: StoryLanguage = input.language || "en";
+  const languageName = LANGUAGE_NAMES[langCode] || LANGUAGE_NAMES.en;
 
   const userPrompt = [
+    `Story language: ${languageName}`,
     `Hero name: ${input.heroName}`,
     `Hero appearance: ${input.heroLook}`,
     `Premise: ${input.premise}`,
     `Genre / vibe: ${input.genre}`,
     `Art style: ${input.artStyle}`,
+    langCode === "en"
+      ? `Write all story text in natural English.`
+      : `Write zineTitle, title, caption, dialogue, choices[].label, and endingTag in natural, everyday ${languageName}. Keep JSON keys, node IDs, nextNodeId values, characterBible, and imagePrompt strictly in English.`,
     `Return all 9 nodes matching the exact graph structure.`,
   ].join("\n");
 
@@ -76,7 +99,7 @@ export async function generateStoryScript(
         { role: "assistant", content: badDraft },
         {
           role: "user",
-          content: `Your JSON failed validation: ${lastError}. Fix it and return valid strict JSON with all 9 nodes.`,
+          content: `Your JSON failed validation: ${lastError}. Fix it and return valid strict JSON with all 9 nodes. Keep story text in ${languageName}, and keep JSON keys, node IDs, nextNodeId values, characterBible, and imagePrompt in English.`,
         }
       );
     }
@@ -84,7 +107,7 @@ export async function generateStoryScript(
     const completion = await groq.chat.completions.create({
       model,
       messages,
-      temperature: attempt === 0 ? 0.65 : 0.25,
+      temperature: attempt === 0 ? 0.6 : 0.25,
       max_completion_tokens: 4096,
       response_format: { type: "json_object" },
     });

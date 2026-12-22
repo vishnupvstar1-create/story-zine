@@ -26,6 +26,17 @@ const LOADING_GAGS = [
   "Hiding the plot twist...",
 ];
 
+const SPEECH_LOCALE_MAP: Record<string, string> = {
+  en: "en-IN",
+  ml: "ml-IN",
+  ta: "ta-IN",
+  kn: "kn-IN",
+  hi: "hi-IN",
+  te: "te-IN",
+  bn: "bn-IN",
+  mr: "mr-IN",
+};
+
 interface StoryChoice {
   label: string;
   nextNodeId: string;
@@ -47,6 +58,7 @@ export interface ZinePayload {
   slug: string;
   zineTitle: string;
   heroName: string;
+  language?: string;
   status: "preview" | "generating" | "ready" | "failed";
   unlocked: boolean;
   nodesCompleted: number;
@@ -127,19 +139,42 @@ export function ComicReader({ initialZine }: { initialZine: ZinePayload }) {
   }, [zine.status, zine.id, zine.slug]);
 
   function toggleNarration() {
-    if (!("speechSynthesis" in window) || !currentNode) return;
+    if (
+      typeof window === "undefined" ||
+      !("speechSynthesis" in window) ||
+      !currentNode
+    ) {
+      return;
+    }
+
     if (isSpeaking) {
       stopSpeech();
       return;
     }
+
     stopSpeech();
+
     const text = currentNode.dialogue
       ? `${currentNode.caption} "${currentNode.dialogue}"`
       : currentNode.caption;
+
+    const langCode = zine.language || "en";
+    const targetLang = SPEECH_LOCALE_MAP[langCode] || "en-IN";
+    const shortLang = targetLang.split("-")[0];
+    const voices = window.speechSynthesis.getVoices();
+
+    const matchedVoice =
+      voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase()) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith(`${shortLang}-`)) ||
+      voices.find((v) => v.lang.toLowerCase() === shortLang);
+
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = 1.02;
+    utterance.lang = targetLang;
+    if (matchedVoice) utterance.voice = matchedVoice;
+    utterance.rate = langCode === "en" ? 1.02 : 0.95;
     utterance.onend = () => setIsSpeaking(false);
     utterance.onerror = () => setIsSpeaking(false);
+
     setIsSpeaking(true);
     window.speechSynthesis.speak(utterance);
   }
@@ -188,7 +223,7 @@ export function ComicReader({ initialZine }: { initialZine: ZinePayload }) {
 
   return (
     <div className="mx-auto max-w-lg px-4 py-8 text-zinc-900">
-        <nav className="mb-4 flex items-center justify-between gap-2">
+      <nav className="mb-4 flex items-center justify-between gap-2">
         <Link
           href="/"
           onClick={stopSpeech}
@@ -205,6 +240,7 @@ export function ComicReader({ initialZine }: { initialZine: ZinePayload }) {
           <BookOpen className="h-3.5 w-3.5" /> Library
         </Link>
       </nav>
+
       <div className="mb-4 flex items-center justify-between gap-2">
         <h1 className="text-xl font-black leading-tight">{zine.zineTitle}</h1>
         <span className="shrink-0 rounded-full border-2 border-zinc-900 bg-yellow-300 px-3 py-1 text-xs font-black">
@@ -259,7 +295,7 @@ export function ComicReader({ initialZine }: { initialZine: ZinePayload }) {
             </button>
           </div>
 
-          <p className="text-base leading-relaxed font-medium text-zinc-800">
+          <p className="text-base font-medium leading-relaxed text-zinc-800">
             {currentNode.caption}
           </p>
 
@@ -268,7 +304,8 @@ export function ComicReader({ initialZine }: { initialZine: ZinePayload }) {
               <div className="mb-1 flex items-center gap-2">
                 <Loader2 className="h-4 w-4 animate-spin" />
                 <span>
-                  {LOADING_GAGS[gagIndex]} ({zine.nodesCompleted}/{zine.totalNodes})
+                  {LOADING_GAGS[gagIndex]} ({zine.nodesCompleted}/
+                  {zine.totalNodes})
                 </span>
               </div>
               <div className="h-2.5 w-full overflow-hidden rounded-full border border-zinc-900 bg-white">
@@ -327,14 +364,16 @@ export function ComicReader({ initialZine }: { initialZine: ZinePayload }) {
               ))}
             </div>
           )}
+
           {zine.unlocked && (
-  <Link
-    href={`/z/${zine.slug}/print`}
-    className="inline-flex items-center gap-1.5 rounded-xl border-2 border-zinc-900 bg-white px-3 py-2 text-sm font-black hover:bg-amber-100"
-  >
-    <Printer className="h-4 w-4" /> Export PDF
-  </Link>
-)}
+            <Link
+              href={`/z/${zine.slug}/print`}
+              onClick={stopSpeech}
+              className="inline-flex items-center gap-1.5 rounded-xl border-2 border-zinc-900 bg-white px-3 py-2 text-sm font-black hover:bg-amber-100"
+            >
+              <Printer className="h-4 w-4" /> Export PDF
+            </Link>
+          )}
 
           {showUnlockPrompt && !zine.unlocked && (
             <div className="space-y-2 rounded-2xl border-2 border-zinc-900 bg-orange-100 p-4">

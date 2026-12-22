@@ -27,12 +27,27 @@ const EXPECTED_NEXT: Record<NodeId, NodeId[]> = {
   "5c": [],
 };
 
+export const SUPPORTED_LANGUAGES = [
+  "en",
+  "ml",
+  "ta",
+  "kn",
+  "hi",
+  "te",
+  "bn",
+  "mr",
+] as const;
+
+export type StoryLanguage = (typeof SUPPORTED_LANGUAGES)[number];
+
 export const CreateStoryInputSchema = z.object({
-  heroName: z.string().trim().min(1).max(40),
-  heroLook: z.string().trim().min(5).max(200),
-  premise: z.string().trim().min(5).max(250),
-  genre: z.enum(["roast", "bedtime", "noir", "scifi", "heist"]),
-  artStyle: z.string().trim().min(3).max(80),
+  // keep your existing heroName, heroLook, premise, genre, artStyle rules
+  heroName: z.string().min(1).max(60),
+  heroLook: z.string().min(1).max(300),
+  premise: z.string().min(1).max(500),
+  genre: z.enum(["roast", "heist", "bedtime", "noir", "scifi"]),
+  artStyle: z.string().min(1).max(120),
+  language: z.enum(SUPPORTED_LANGUAGES).default("en"), // <-- make sure this is here
 });
 
 export type CreateStoryInput = z.infer<typeof CreateStoryInputSchema>;
@@ -42,6 +57,7 @@ export const StoryNodeSchema = z.object({
   title: z.string().min(1).max(60),
   caption: z.string().min(1).max(280),
   dialogue: z.string().max(140).optional(),
+  language: z.enum(SUPPORTED_LANGUAGES).default("en"),
   imagePrompt: z.string().min(10).max(320),
   choices: z.array(
     z.object({
@@ -103,3 +119,4 @@ export function validateStoryGraph(
 
   return { ok: true, data: parsed.data };
 }
+

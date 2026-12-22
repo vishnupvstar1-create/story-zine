@@ -43,6 +43,7 @@ export default function CreateZinePage() {
   const [artStyle, setArtStyle] = useState("90s bold indie comic zine");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [language, setLanguage] = useState("en");
 
   function applyIdea(idea: (typeof QUICK_IDEAS)[number]) {
     setHeroName(idea.heroName);
@@ -60,7 +61,14 @@ export default function CreateZinePage() {
       const res = await fetch(`${API}/api/stories/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ heroName, heroLook, premise, genre, artStyle }),
+        body: JSON.stringify({
+  language,
+  heroName,
+  heroLook,
+  premise,
+  genre,
+  artStyle,
+}),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not create preview");
@@ -199,6 +207,23 @@ export default function CreateZinePage() {
                 </option>
               </select>
             </label>
+            <label className="block">
+  <span className="mb-2 block text-base font-black">Story Language</span>
+  <select
+    value={language}
+    onChange={(e) => setLanguage(e.target.value)}
+    className="w-full rounded-xl border-2 border-zinc-900 bg-white px-4 py-3 text-base font-medium focus:outline-none focus:ring-2 focus:ring-orange-400"
+  >
+    <option value="en">English</option>
+    <option value="ml">Malayalam (മലയാളം)</option>
+    <option value="ta">Tamil (தமிழ்)</option>
+    <option value="kn">Kannada (ಕನ್ನಡ)</option>
+    <option value="hi">Hindi (हिन्दी)</option>
+    <option value="te">Telugu (తెలుగు)</option>
+    <option value="bn">Bengali (বাংলা)</option>
+    <option value="mr">Marathi (मराठी)</option>
+  </select>
+</label>
 
             {error && (
               <p className="rounded-xl border-2 border-red-600 bg-red-50 px-4 py-3 text-sm font-bold text-red-700">
