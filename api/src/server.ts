@@ -144,6 +144,30 @@ app.post("/api/stories/preview", async (req, res) => {
   }
 });
 
+const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:3000")
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      // Allow direct browser loads, curl, and server-to-server calls
+      if (!origin) return callback(null, true);
+
+      const normalized = origin.replace(/\/+$/, "");
+      if (allowedOrigins.includes(normalized)) {
+        return callback(null, true);
+      }
+
+      console.warn(`CORS blocked origin: ${normalized}`);
+      return callback(null, false);
+    },
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
+
 app.get("/api/stories", async (req, res) => {
   try {
     const rawLimit = Number(req.query.limit);
