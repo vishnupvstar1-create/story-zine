@@ -129,7 +129,7 @@ ALLOW_DEV_UNLOCK=true
 For multiple allowed origins (for example, production Vercel and local dev), pass a comma-separated list in `FRONTEND_URL` with no trailing slashes:
 
 ```env
-FRONTEND_URL=[https://your-vercel-domain.vercel.app](https://your-vercel-domain.vercel.app),http://localhost:3000
+FRONTEND_URL=[https://story-zine.vercel.app/](https://story-zine.vercel.app/),http://localhost:3000
 ```
 
 ### Frontend (`web/.env.local`)
