@@ -7,6 +7,15 @@ import mongoose, { Schema } from "mongoose";
 import { CreateStoryInputSchema } from "./schema.js";
 import { generatePanelImage, generateStoryScript } from "./storyGen.js";
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function getOwnerId(req: express.Request): string | null {
+  const raw = req.header("x-owner-id")?.trim().toLowerCase();
+  if (!raw || !UUID_REGEX.test(raw)) return null;
+  return raw;
+}
+
 const StoryNodeDbSchema = new Schema(
   {
     id: { type: String, required: true },
@@ -40,10 +49,11 @@ const StorySchema = new Schema(
     nodesCompleted: { type: Number, default: 0 },
     totalNodes: { type: Number, default: 9 },
     nodes: [StoryNodeDbSchema],
+    ownerId: { type: String, index: true },
   },
   { timestamps: true }
 );
-StorySchema.index({ createdAt: -1 });
+StorySchema.index({ ownerId: 1, createdAt: -1 });
 const Story = mongoose.models.Story || mongoose.model("Story", StorySchema);
 
 const app = express();
@@ -68,7 +78,7 @@ app.use(
       return callback(null, false);
     },
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Owner-Id"],
   })
 );
 
@@ -130,6 +140,10 @@ async function runRemainingPanels(storyId: string) {
 app.post("/api/stories/preview", async (req, res) => {
   try {
     const parsed = CreateStoryInputSchema.safeParse(req.body);
+    const ownerId = getOwnerId(req);
+if (!ownerId) {
+  return res.status(400).json({ error: "Missing or invalid library ID" });
+}
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message });
     }
@@ -168,6 +182,7 @@ app.post("/api/stories/preview", async (req, res) => {
       nodes: graph.nodes.map((n) =>
         n.id === "1" ? { ...n, imageUrl: firstImage } : n
       ),
+      ownerId,
     });
 
     return res.status(201).json({ id: String(doc._id), slug: doc.slug });
@@ -179,15 +194,21 @@ app.post("/api/stories/preview", async (req, res) => {
 
 app.get("/api/stories", async (req, res) => {
   try {
+    const ownerId = getOwnerId(req);
+    if (!ownerId) {
+      return res.json({ items: [] });
+    }
+
     const rawLimit = Number(req.query.limit);
     const limit =
       Number.isFinite(rawLimit) && rawLimit > 0
         ? Math.min(50, Math.round(rawLimit))
         : 24;
 
-    // Step 1: Sort only tiny _id + createdAt fields so base64 images
-    // stay out of MongoDB's 32 MB in-memory sort buffer.
-    const latestIds = await Story.find({}, { _id: 1, createdAt: 1 })
+    const latestIds = await Story.find(
+      { ownerId },
+      { _id: 1, createdAt: 1 }
+    )
       .sort({ createdAt: -1 })
       .limit(limit)
       .lean();
@@ -201,9 +222,8 @@ app.get("/api/stories", async (req, res) => {
       ids.map((id: unknown, idx: number) => [String(id), idx])
     );
 
-    // Step 2: Fetch metadata + only Panel 1 instead of all 9 panels
     const rows = await Story.find(
-      { _id: { $in: ids } },
+      { _id: { $in: ids }, ownerId },
       {
         slug: 1,
         zineTitle: 1,
@@ -323,16 +343,23 @@ app.post("/api/stories/:id/unlock-dev", async (req, res) => {
   if (process.env.ALLOW_DEV_UNLOCK !== "true") {
     return res.status(403).json({ error: "Dev unlock disabled" });
   }
-  const updated = await Story.findOneAndUpdate(
-    { _id: req.params.id },
-    { $set: { unlocked: true, status: "generating" } },
-    { new: true }
-  );
-  if (!updated) return res.status(404).json({ error: "Zine not found" });
+  const ownerId = getOwnerId(req);
+  if (!ownerId) {
+    return res.status(400).json({ error: "Missing or invalid library ID" });
+  }
+  try {
+    const updated = await Story.findOneAndUpdate(
+      { _id: req.params.id, ownerId },
+      { $set: { unlocked: true, status: "generating" } },
+      { new: true }
+    );
+    if (!updated) return res.status(404).json({ error: "Zine not found" });
 
-  // Fire background panel generator without blocking HTTP response
-  void runRemainingPanels(String(updated._id));
-  return res.status(202).json({ ok: true, status: "generating" });
+    void runRemainingPanels(String(updated._id));
+    return res.status(202).json({ ok: true, status: "generating" });
+  } catch {
+    return res.status(400).json({ error: "Invalid story id" });
+  }
 });
 
 app.get("/health", (_req, res) => res.json({ ok: true }));

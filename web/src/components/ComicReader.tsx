@@ -16,6 +16,7 @@ import {
   BookOpen,
   Printer,
 } from "lucide-react";
+import { getOrCreateOwnerId } from "@/lib/ownerId";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 
@@ -72,6 +73,8 @@ export function ComicReader({ initialZine }: { initialZine: ZinePayload }) {
   const [history, setHistory] = useState<string[]>([]);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [showUnlockPrompt, setShowUnlockPrompt] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
+  const [unlockError, setUnlockError] = useState("");
   const [copied, setCopied] = useState(false);
   const [gagIndex, setGagIndex] = useState(0);
   const [foundEndings, setFoundEndings] = useState<string[]>([]);
@@ -79,6 +82,9 @@ export function ComicReader({ initialZine }: { initialZine: ZinePayload }) {
   const storageKey = `zine-endings-${zine.slug}`;
   const currentNode =
     zine.nodes.find((n) => n.id === currentId) || zine.nodes[0];
+
+  const isGenerating = zine.status === "generating";
+  const isFailed = zine.status === "failed";
 
   const stopSpeech = useCallback(() => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -112,27 +118,39 @@ export function ComicReader({ initialZine }: { initialZine: ZinePayload }) {
   useEffect(() => {
     if (zine.status !== "generating") return;
 
+    let cancelled = false;
+
     const gagTimer = setInterval(
       () => setGagIndex((i) => (i + 1) % LOADING_GAGS.length),
       1800
     );
 
     const pollTimer = setInterval(async () => {
-      const res = await fetch(`${API}/api/stories/${zine.id}/status`);
-      if (!res.ok) return;
-      const data = await res.json();
-      setZine((prev) => ({ ...prev, ...data }));
+      try {
+        const res = await fetch(`${API}/api/stories/${zine.id}/status`);
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
 
-      if (data.status === "ready" || data.status === "failed") {
-        const fullRes = await fetch(`${API}/api/stories/${zine.slug}`);
-        if (fullRes.ok) {
-          const fullData = await fullRes.json();
-          setZine(fullData);
+        if (data.status === "ready" || data.status === "failed") {
+          const fullRes = await fetch(`${API}/api/stories/${zine.slug}`);
+          if (fullRes.ok && !cancelled) {
+            const fullData = await fullRes.json();
+            setZine(fullData);
+          }
+          // If fullRes fails, leave status as "generating" so the next poll retries
+          return;
         }
+
+        if (!cancelled) {
+          setZine((prev) => ({ ...prev, ...data }));
+        }
+      } catch {
+        /* ignore transient poll error */
       }
     }, 2000);
 
     return () => {
+      cancelled = true;
       clearInterval(gagTimer);
       clearInterval(pollTimer);
     };
@@ -181,10 +199,12 @@ export function ComicReader({ initialZine }: { initialZine: ZinePayload }) {
 
   function handleChoice(choice: StoryChoice) {
     stopSpeech();
-    if (!zine.unlocked || zine.status !== "ready") {
+    if (!zine.unlocked) {
       setShowUnlockPrompt(true);
       return;
     }
+    const targetReady = zine.nodes.some((n) => n.id === choice.nextNodeId);
+    if (zine.status !== "ready" || !targetReady) return;
     setHistory((h) => [...h, currentId]);
     setCurrentId(choice.nextNodeId);
   }
@@ -203,13 +223,35 @@ export function ComicReader({ initialZine }: { initialZine: ZinePayload }) {
     setCurrentId("1");
   }
 
-  async function handleDevUnlock() {
-    const res = await fetch(`${API}/api/stories/${zine.id}/unlock-dev`, {
-      method: "POST",
-    });
-    if (res.ok) {
+  async function handleUnlock() {
+    if (unlocking) return;
+    setUnlocking(true);
+    setUnlockError("");
+
+    try {
+      // Free demo mode: swap this fetch for Razorpay order -> Checkout -> verify later
+      const ownerId = getOrCreateOwnerId();
+      const res = await fetch(`${API}/api/stories/${zine.id}/unlock-dev`, {
+        method: "POST",
+        headers: ownerId ? { "X-Owner-Id": ownerId } : undefined,
+      });
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(
+          data.error ||
+            "Could not unlock right now. Please try again in a minute."
+        );
+      }
+
       setShowUnlockPrompt(false);
       setZine((prev) => ({ ...prev, unlocked: true, status: "generating" }));
+    } catch (err) {
+      setUnlockError(
+        err instanceof Error ? err.message : "Could not unlock this zine."
+      );
+    } finally {
+      setUnlocking(false);
     }
   }
 
@@ -352,20 +394,76 @@ export function ComicReader({ initialZine }: { initialZine: ZinePayload }) {
             </div>
           ) : (
             <div className="space-y-2.5">
-              {currentNode.choices.map((choice) => (
-                <button
-                  key={choice.nextNodeId}
-                  onClick={() => handleChoice(choice)}
-                  className="flex w-full items-center justify-between rounded-2xl border-2 border-zinc-900 bg-yellow-200 px-4 py-3 text-left text-sm font-black shadow-[3px_3px_0_#18181b] transition hover:-translate-y-0.5 hover:bg-yellow-300"
-                >
-                  <span>{choice.label}</span>
-                  {!zine.unlocked && <Lock className="h-4 w-4 shrink-0" />}
-                </button>
-              ))}
+              {currentNode.choices.map((choice) => {
+                const targetReady = zine.nodes.some(
+                  (n) => n.id === choice.nextNodeId
+                );
+                const isWaiting =
+                  zine.unlocked &&
+                  (isGenerating || (zine.status === "ready" && !targetReady));
+                const isUnavailable = zine.unlocked && isFailed;
+                const isDisabled = isWaiting || isUnavailable;
+
+                return (
+                  <button
+                    key={choice.nextNodeId}
+                    type="button"
+                    disabled={isDisabled}
+                    aria-busy={isWaiting}
+                    onClick={() => handleChoice(choice)}
+                    className={
+                      isDisabled
+                        ? "flex w-full cursor-not-allowed items-center justify-between gap-2 rounded-2xl border-2 border-zinc-400 bg-zinc-100 px-4 py-3 text-left text-sm font-black text-zinc-500 opacity-75"
+                        : "flex w-full items-center justify-between gap-2 rounded-2xl border-2 border-zinc-900 bg-yellow-200 px-4 py-3 text-left text-sm font-black shadow-[3px_3px_0_#18181b] transition hover:-translate-y-0.5 hover:bg-yellow-300"
+                    }
+                  >
+                    <span>{choice.label}</span>
+                    {!zine.unlocked ? (
+                      <Lock className="h-4 w-4 shrink-0" />
+                    ) : isWaiting ? (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-zinc-500" />
+                    ) : null}
+                  </button>
+                );
+              })}
+
+              {zine.unlocked && isGenerating && (
+                <p className="text-center text-xs font-bold text-zinc-500">
+                  Finishing comic pages — options unlock automatically when
+                  ready.
+                </p>
+              )}
+
+              {zine.unlocked && isFailed && (
+                <div className="space-y-2 rounded-2xl border-2 border-red-600 bg-red-50 p-3 text-xs font-bold text-red-800">
+                  <p>
+                    Some panels did not finish generating (
+                    {zine.nodesCompleted}/{zine.totalNodes}).
+                  </p>
+                  {unlockError && (
+                    <p className="text-red-700">{unlockError}</p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={unlocking}
+                    onClick={handleUnlock}
+                    className="inline-flex items-center gap-1.5 rounded-xl border-2 border-zinc-900 bg-white px-3 py-1.5 text-xs font-black text-zinc-900 hover:bg-amber-100 disabled:opacity-60"
+                  >
+                    {unlocking ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Retrying...
+                      </>
+                    ) : (
+                      "Retry Missing Panels"
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
-          {zine.unlocked && (
+          {zine.unlocked && zine.status === "ready" && (
             <Link
               href={`/z/${zine.slug}/print`}
               onClick={stopSpeech}
@@ -376,15 +474,34 @@ export function ComicReader({ initialZine }: { initialZine: ZinePayload }) {
           )}
 
           {showUnlockPrompt && !zine.unlocked && (
-            <div className="space-y-2 rounded-2xl border-2 border-zinc-900 bg-orange-100 p-4">
+            <div className="space-y-2.5 rounded-2xl border-2 border-zinc-900 bg-orange-100 p-4">
               <p className="text-sm font-black">
-                Unlock all 9 comic panels &amp; 3 playable endings!
+                Unlock all 9 comic panels &amp; 3 playable endings
               </p>
+              <p className="text-xs font-medium text-zinc-700">
+                Currently free to try in demo mode. Remaining panels draw in the
+                background (usually takes 20–40 seconds).
+              </p>
+
+              {unlockError && (
+                <p className="rounded-xl border border-red-500 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
+                  {unlockError}
+                </p>
+              )}
+
               <button
-                onClick={handleDevUnlock}
-                className="w-full rounded-xl border-2 border-zinc-900 bg-orange-500 px-4 py-2.5 text-sm font-black text-white shadow-[3px_3px_0_#18181b]"
+                onClick={handleUnlock}
+                disabled={unlocking}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border-2 border-zinc-900 bg-orange-500 px-4 py-2.5 text-sm font-black text-white shadow-[3px_3px_0_#18181b] transition hover:bg-orange-600 disabled:opacity-60"
               >
-                Unlock Now (Dev Test — Swap for Razorpay / Dodo)
+                {unlocking ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Starting panel generation...
+                  </>
+                ) : (
+                  "Unlock Full 9-Panel Comic (Free Demo)"
+                )}
               </button>
             </div>
           )}

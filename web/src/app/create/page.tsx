@@ -4,6 +4,7 @@ import Link from "next/link";
 import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Home, BookOpen, Sparkles, Loader2 } from "lucide-react";
+import { getOrCreateOwnerId } from "@/lib/ownerId";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 
@@ -27,7 +28,8 @@ const QUICK_IDEAS = [
   {
     label: "Goa Trip Roast",
     heroName: "Shanky",
-    heroLook: "floral shirt, oversized sunglasses, flip-flops, holding a boarding pass",
+    heroLook:
+      "floral shirt, oversized sunglasses, flip-flops, holding a boarding pass",
     premise:
       "Promises everyone a perfectly planned Goa weekend and immediately loses the hotel address",
     genre: "roast",
@@ -41,9 +43,10 @@ export default function CreateZinePage() {
   const [premise, setPremise] = useState("");
   const [genre, setGenre] = useState("roast");
   const [artStyle, setArtStyle] = useState("90s bold indie comic zine");
+  const [language, setLanguage] = useState("en");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [language, setLanguage] = useState("en");
+  const [wakingServer, setWakingServer] = useState(false);
 
   function applyIdea(idea: (typeof QUICK_IDEAS)[number]) {
     setHeroName(idea.heroName);
@@ -57,18 +60,24 @@ export default function CreateZinePage() {
     e.preventDefault();
     setLoading(true);
     setError("");
+    setWakingServer(false);
+    const wakeTimer = setTimeout(() => setWakingServer(true), 6000);
+
     try {
       const res = await fetch(`${API}/api/stories/preview`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Owner-Id": getOrCreateOwnerId(),
+        },
         body: JSON.stringify({
-  language,
-  heroName,
-  heroLook,
-  premise,
-  genre,
-  artStyle,
-}),
+          language,
+          heroName,
+          heroLook,
+          premise,
+          genre,
+          artStyle,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not create preview");
@@ -76,6 +85,8 @@ export default function CreateZinePage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
+      clearTimeout(wakeTimer);
+      setWakingServer(false);
       setLoading(false);
     }
   }
@@ -207,23 +218,26 @@ export default function CreateZinePage() {
                 </option>
               </select>
             </label>
+
             <label className="block">
-  <span className="mb-2 block text-base font-black">Story Language</span>
-  <select
-    value={language}
-    onChange={(e) => setLanguage(e.target.value)}
-    className="w-full rounded-xl border-2 border-zinc-900 bg-white px-4 py-3 text-base font-medium focus:outline-none focus:ring-2 focus:ring-orange-400"
-  >
-    <option value="en">English</option>
-    <option value="ml">Malayalam (മലയാളം)</option>
-    <option value="ta">Tamil (தமிழ்)</option>
-    <option value="kn">Kannada (ಕನ್ನಡ)</option>
-    <option value="hi">Hindi (हिन्दी)</option>
-    <option value="te">Telugu (తెలుగు)</option>
-    <option value="bn">Bengali (বাংলা)</option>
-    <option value="mr">Marathi (मराठी)</option>
-  </select>
-</label>
+              <span className="mb-2 block text-base font-black">
+                Story Language
+              </span>
+              <select
+                value={language}
+                onChange={(e) => setLanguage(e.target.value)}
+                className="w-full rounded-xl border-2 border-zinc-900 bg-white px-4 py-3 text-base font-medium focus:outline-none focus:ring-2 focus:ring-orange-400"
+              >
+                <option value="en">English</option>
+                <option value="ml">Malayalam (മലയാളം)</option>
+                <option value="ta">Tamil (தமிழ்)</option>
+                <option value="kn">Kannada (ಕನ್ನಡ)</option>
+                <option value="hi">Hindi (हिन्दी)</option>
+                <option value="te">Telugu (తెలుగు)</option>
+                <option value="bn">Bengali (বাংলা)</option>
+                <option value="mr">Marathi (मराठी)</option>
+              </select>
+            </label>
 
             {error && (
               <p className="rounded-xl border-2 border-red-600 bg-red-50 px-4 py-3 text-sm font-bold text-red-700">
@@ -239,7 +253,9 @@ export default function CreateZinePage() {
               {loading ? (
                 <>
                   <Loader2 className="h-5 w-5 animate-spin" />
-                  Writing 9 branches &amp; drawing Page 1...
+                  {wakingServer
+                    ? "Waking free server & drawing Page 1..."
+                    : "Writing 9 branches & drawing Page 1..."}
                 </>
               ) : (
                 "Generate Free Page 1 Preview"
@@ -248,6 +264,10 @@ export default function CreateZinePage() {
 
             <p className="text-center text-sm font-bold text-zinc-600">
               9 panels · 3 endings · Read-aloud ready · Printable PDF export
+            </p>
+            <p className="text-center text-xs font-medium text-zinc-500">
+              First request after a pause may take ~1 minute while the free
+              backend wakes up. Free AI art quota resets daily at 5:30 AM IST.
             </p>
           </form>
         </section>

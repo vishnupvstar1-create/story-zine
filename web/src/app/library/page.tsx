@@ -2,7 +2,17 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, BookOpen, Printer, Plus, Loader2 } from "lucide-react";
+import {
+  ArrowLeft,
+  BookOpen,
+  Printer,
+  Plus,
+  Loader2,
+  Link2,
+  Check,
+  MessageCircle,
+} from "lucide-react";
+import { getOrCreateOwnerId } from "@/lib/ownerId";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 
@@ -24,9 +34,14 @@ export default function LibraryPage() {
   const [items, setItems] = useState<StorySummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch(`${API}/api/stories`)
+    const ownerId = getOrCreateOwnerId();
+
+    fetch(`${API}/api/stories`, {
+      headers: ownerId ? { "X-Owner-Id": ownerId } : undefined,
+    })
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Could not load library");
@@ -38,14 +53,35 @@ export default function LibraryPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  async function handleCopyLink(slug: string, id: string) {
+    const url = `${window.location.origin}/z/${slug}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(id);
+      setTimeout(() => {
+        setCopiedId((prev) => (prev === id ? null : prev));
+      }, 1800);
+    } catch {
+      window.prompt("Copy this zine link:", url);
+    }
+  }
+
+  function handleWhatsAppShare(slug: string, zineTitle: string) {
+    const url = `${window.location.origin}/z/${slug}`;
+    const message = `Check out my comic "${zineTitle}" on Story Zine!\n${url}`;
+    const waUrl = `https://wa.me/?text=${encodeURIComponent(message)}`;
+    window.open(waUrl, "_blank", "noopener,noreferrer");
+  }
+
   return (
     <main className="min-h-screen bg-amber-50 px-4 py-10 text-zinc-900">
       <div className="mx-auto max-w-5xl space-y-6">
-       <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-3xl font-black tracking-tight">Saved Zines</h1>
             <p className="text-sm font-bold text-zinc-700">
-              Reopen any comic you generated or export unlocked issues as PDF.
+              Reopen any comic you generated, share its link, or export unlocked
+              issues as PDF.
             </p>
           </div>
 
@@ -133,21 +169,53 @@ export default function LibraryPage() {
                   </p>
                 </div>
 
-                <div className="flex flex-wrap gap-2">
-                  <Link
-                    href={`/z/${item.slug}`}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-zinc-900 bg-yellow-200 px-3 py-2 text-xs font-black hover:bg-yellow-300"
-                  >
-                    <BookOpen className="h-3.5 w-3.5" /> Read
-                  </Link>
-                  {item.unlocked && (
+                <div className="space-y-2">
+                  <div className="flex gap-2">
                     <Link
-                      href={`/z/${item.slug}/print`}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-zinc-900 bg-white px-3 py-2 text-xs font-black hover:bg-amber-100"
+                      href={`/z/${item.slug}`}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-zinc-900 bg-yellow-200 px-3 py-2 text-xs font-black hover:bg-yellow-300"
                     >
-                      <Printer className="h-3.5 w-3.5" /> PDF
+                      <BookOpen className="h-3.5 w-3.5" /> Read
                     </Link>
-                  )}
+
+                    {item.unlocked && (
+                      <Link
+                        href={`/z/${item.slug}/print`}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border-2 border-zinc-900 bg-white px-3 py-2 text-xs font-black hover:bg-amber-100"
+                      >
+                        <Printer className="h-3.5 w-3.5" /> PDF
+                      </Link>
+                    )}
+                  </div>
+
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyLink(item.slug, item.id)}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border-2 border-zinc-900 bg-white px-3 py-2 text-xs font-black hover:bg-amber-100"
+                    >
+                      {copiedId === item.id ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-700" />{" "}
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Link2 className="h-3.5 w-3.5" /> Copy Link
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleWhatsAppShare(item.slug, item.zineTitle)
+                      }
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border-2 border-zinc-900 bg-emerald-300 px-3 py-2 text-xs font-black hover:bg-emerald-400"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+                    </button>
+                  </div>
                 </div>
               </div>
             </article>
